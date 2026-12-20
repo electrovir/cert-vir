@@ -28,6 +28,7 @@ export type RootCommandParams = {
 export async function runRootCertificateCommand(this: void, params: Readonly<RootCommandParams>) {
     const {rootCrtFilePath, rootKeyFilePath} = getRootCertificatePaths(params);
     const rootCrtDirPath = dirname(rootCrtFilePath);
+    const subject = `/CN=${params.rootCertificateCommonName}/O=${params.rootCertificateOrganizationName}`;
 
     await mkdir(dirname(rootCrtFilePath), {
         recursive: true,
@@ -35,7 +36,7 @@ export async function runRootCertificateCommand(this: void, params: Readonly<Roo
     await chmod(rootCrtDirPath, '700');
 
     await runShellCommand(
-        `openssl genrsa -aes256 -passout env:${passwordEnvVarName} -out ${rootKeyFilePath} 4096`,
+        `openssl genrsa -aes256 -passout env:${passwordEnvVarName} -out ${shellQuote(rootKeyFilePath)} 4096`,
         {
             cwd: rootCrtDirPath,
             env: {
@@ -55,7 +56,7 @@ export async function runRootCertificateCommand(this: void, params: Readonly<Roo
      * `openssl` treats as fatal. Redirecting stdin to `/dev/null` gives it a fd it accepts.
      */
     await runShellCommand(
-        `openssl req -x509 -new -key ${shellQuote(rootKeyFilePath)} -sha256 -days 3650 -out ${shellQuote(rootCrtFilePath)} -passin env:${passwordEnvVarName} -subj "/CN=${params.rootCertificateCommonName}/O=${params.rootCertificateOrganizationName}" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" < /dev/null`,
+        `openssl req -x509 -new -key ${shellQuote(rootKeyFilePath)} -sha256 -days 3650 -out ${shellQuote(rootCrtFilePath)} -passin env:${passwordEnvVarName} -subj ${shellQuote(subject)} -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" < /dev/null`,
         {
             env: {
                 ...process.env,
