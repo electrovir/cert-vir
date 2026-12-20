@@ -1,7 +1,8 @@
 /* eslint-disable sonarjs/no-hardcoded-passwords */
-import {assert, assertWrap} from '@augment-vir/assert';
+import {assert, assertWrap, check} from '@augment-vir/assert';
 import {runShellCommand} from '@augment-vir/node';
 import {describe, it} from '@augment-vir/test';
+import {X509Certificate} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
@@ -14,7 +15,10 @@ import {notCommittedDirPath} from './file-paths.mock.js';
  * is already buffered when the prompt starts, so each prompt gets a fresh stream that only writes
  * its answer once the prompt has attached to it.
  */
-async function withPromptAnswers<T>(answers: ReadonlyArray<string>, callback: () => Promise<T>) {
+async function withPromptAnswers<T>(
+    answers: ReadonlyArray<string | (() => Promise<string>)>,
+    callback: () => Promise<T>,
+) {
     const originalStdin = assertWrap.isDefined(Object.getOwnPropertyDescriptor(process, 'stdin'));
     const originalStdout = assertWrap.isDefined(Object.getOwnPropertyDescriptor(process, 'stdout'));
     const remainingAnswers = [...answers];
@@ -25,12 +29,12 @@ async function withPromptAnswers<T>(answers: ReadonlyArray<string>, callback: ()
         configurable: true,
         get() {
             const promptInput = new PassThrough();
-            const answer = remainingAnswers.shift() || '';
+            const answer = assertWrap.isDefined(remainingAnswers.shift());
 
             promptInput.once('resume', () => {
                 setImmediate(() => {
-                    setImmediate(() => {
-                        promptInput.write(`${answer}\n`);
+                    setImmediate(async () => {
+                        promptInput.write(`${check.isString(answer) ? answer : await answer()}\n`);
                     });
                 });
             });
@@ -168,8 +172,7 @@ describe('extractParams', () => {
         assert.deepEquals(
             await withPromptAnswers(
                 [
-                    'prompted.example.com',
-                    'prompted-leaf',
+                    '*.PromptedSite_2.Example.COM!',
                     'prompted.example.com, , other.example.com',
                     '127.0.0.1, , 127.0.0.2',
                     'prompted-password',
@@ -177,8 +180,8 @@ describe('extractParams', () => {
                 async () => await extractParams[CertVirCommand.Leaf]([]),
             ),
             {
-                certificateCommonName: 'prompted.example.com',
-                certificateFileName: 'prompted-leaf',
+                certificateCommonName: '*.PromptedSite_2.Example.COM!',
+                certificateFileName: 'prompted-site-2-example-com',
                 certificatesDirPath: undefined,
                 domainNames: [
                     'prompted.example.com',
@@ -191,6 +194,29 @@ describe('extractParams', () => {
                 rootCertificateName: undefined,
                 rootCertificatesDirName: undefined,
                 rootCertificationEncryptionPassword: 'prompted-password',
+            },
+        );
+    });
+
+    it('rejects a blank common name before prompting for domains', async () => {
+        await assert.throws(
+            withPromptAnswers([''], async () => await extractParams[CertVirCommand.Leaf]([])),
+            {
+                matchMessage: '--certificate-file-name',
+            },
+        );
+    });
+
+    it('rejects a common name that produces an empty file name', async () => {
+        await assert.throws(
+            async () => {
+                return await extractParams[CertVirCommand.Leaf]([
+                    '--certificate-common-name',
+                    '*...',
+                ]);
+            },
+            {
+                matchMessage: '--certificate-file-name',
             },
         );
     });
@@ -236,14 +262,14 @@ describe('extractReplacedCertificate', () => {
                     certificateFileName: 'my-site',
                     certificatesDirPath: '/certs',
                     rootCertificationEncryptionPassword: '',
-                })?.crtFilePath,
+                }).crtFilePath,
                 list: extractReplacedCertificate[CertVirCommand.List]({}),
                 root: extractReplacedCertificate[CertVirCommand.Root]({
                     certificatesDirPath: '/certs',
                     rootCertificateCommonName: 'Test Root',
                     rootCertificateOrganizationName: 'Test Org',
                     rootCertificationEncryptionPassword: '',
-                })?.crtFilePath,
+                }).crtFilePath,
                 trust: extractReplacedCertificate[CertVirCommand.Trust]({
                     rootCertificationEncryptionPassword: '',
                 }),
@@ -259,6 +285,29 @@ describe('extractReplacedCertificate', () => {
 });
 
 describe(runCertVirCli.name, () => {
+    it('checks the root path before asking for certificate details', async () => {
+        const certificatesDirPath = await createUnencryptedRootCertificate();
+
+        try {
+            await assert.throws(
+                withPromptAnswers(['n'], async () => {
+                    return await runCertVirCli(CertVirCommand.Root, [
+                        '--certificates-dir-path',
+                        certificatesDirPath,
+                    ]);
+                }),
+                {
+                    matchMessage: 'was not replaced',
+                },
+            );
+        } finally {
+            await rm(certificatesDirPath, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
     it('refuses to replace an existing certificate when the prompt is declined', async () => {
         const certificatesDirPath = await createUnencryptedRootCertificate();
         const leafCrtFilePath = join(certificatesDirPath, 'cert-vir-cli-existing-leaf.crt');
@@ -267,26 +316,61 @@ describe(runCertVirCli.name, () => {
 
         try {
             await assert.throws(
-                withPromptAnswers(['n'], async () => {
-                    return await runCertVirCli(CertVirCommand.Leaf, [
-                        '--certificates-dir-path',
-                        certificatesDirPath,
-                        '--certificate-common-name',
-                        'cli-test.example.com',
-                        '--certificate-file-name',
-                        'cert-vir-cli-existing-leaf',
-                        '--domain-names',
-                        'cli-test.example.com',
-                        '--root-certification-encryption-password',
-                        'unused-by-an-unencrypted-key',
-                    ]);
-                }),
+                withPromptAnswers(
+                    [
+                        'Cert Vir CLI Existing Leaf',
+                        'n',
+                    ],
+                    async () => {
+                        return await runCertVirCli(CertVirCommand.Leaf, [
+                            '--certificates-dir-path',
+                            certificatesDirPath,
+                        ]);
+                    },
+                ),
                 {
                     matchMessage: 'was not replaced',
                 },
             );
 
             assert.strictEquals(await readFile(leafCrtFilePath, 'utf8'), 'already here');
+        } finally {
+            await rm(certificatesDirPath, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
+    it('asks before replacing a certificate created during the prompts', async () => {
+        const certificatesDirPath = await createUnencryptedRootCertificate();
+        const leafCrtFilePath = join(certificatesDirPath, 'new-leaf.crt');
+
+        try {
+            await assert.throws(
+                withPromptAnswers(
+                    [
+                        'New Leaf',
+                        async () => {
+                            await writeFile(leafCrtFilePath, 'created during prompts');
+                            return 'localhost';
+                        },
+                        '',
+                        'unused-by-an-unencrypted-key',
+                        'n',
+                    ],
+                    async () => {
+                        return await runCertVirCli(CertVirCommand.Leaf, [
+                            '--certificates-dir-path',
+                            certificatesDirPath,
+                        ]);
+                    },
+                ),
+                {
+                    matchMessage: 'was not replaced',
+                },
+            );
+            assert.strictEquals(await readFile(leafCrtFilePath, 'utf8'), 'created during prompts');
         } finally {
             await rm(certificatesDirPath, {
                 force: true,
@@ -302,22 +386,29 @@ describe(runCertVirCli.name, () => {
         await writeFile(leafCrtFilePath, 'already here');
 
         try {
-            await withPromptAnswers(['y'], async () => {
-                return await runCertVirCli(CertVirCommand.Leaf, [
-                    '--certificates-dir-path',
-                    certificatesDirPath,
-                    '--certificate-common-name',
+            await withPromptAnswers(
+                [
+                    'y',
                     'cli-test.example.com',
-                    '--certificate-file-name',
-                    'cert-vir-cli-replaced-leaf',
-                    '--domain-names',
-                    'cli-test.example.com',
-                    '--root-certification-encryption-password',
-                    'unused-by-an-unencrypted-key',
-                ]);
-            });
+                ],
+                async () => {
+                    return await runCertVirCli(CertVirCommand.Leaf, [
+                        '--certificates-dir-path',
+                        certificatesDirPath,
+                        '--certificate-file-name',
+                        'cert-vir-cli-replaced-leaf',
+                        '--domain-names',
+                        'cli-test.example.com',
+                        '--root-certification-encryption-password',
+                        'unused-by-an-unencrypted-key',
+                    ]);
+                },
+            );
 
-            assert.isIn('BEGIN CERTIFICATE', await readFile(leafCrtFilePath, 'utf8'));
+            assert.strictEquals(
+                new X509Certificate(await readFile(leafCrtFilePath)).subject,
+                'CN=cli-test.example.com',
+            );
         } finally {
             await rm(certificatesDirPath, {
                 force: true,

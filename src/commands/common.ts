@@ -7,7 +7,17 @@ import {join} from 'node:path';
  *
  * @category Internal
  */
-export type CommonCertificateCommandParams = (
+export type CommonCertificateCommandParams = RootCertificatePathParams & {
+    /** The encryption password for your root certificate. */
+    rootCertificationEncryptionPassword: string;
+};
+
+/**
+ * An explicit root certificate path takes precedence over the directory and name defaults.
+ *
+ * @category Internal
+ */
+export type RootCertificatePathParams = (
     | PartialWithUndefined<{
           /**
            * The folder within certificatesDir wherein the root certificates will be saved.
@@ -30,10 +40,8 @@ export type CommonCertificateCommandParams = (
            */
           rootCertificatePath: string;
       }
-) & {
-    /** The encryption password for your root certificate. */
-    rootCertificationEncryptionPassword: string;
-} & PartialWithUndefined<{
+) &
+    PartialWithUndefined<{
         /**
          * The directory wherein you save your certificates.
          *
@@ -68,7 +76,9 @@ export const defaultRootCertificateName = 'rootCA';
  *
  * @category Internal
  */
-export function getRootCertificatePaths(params: Readonly<CommonCertificateCommandParams>): {
+export function getRootCertificatePaths(
+    params: Readonly<RootCertificatePathParams | CommonCertificateCommandParams>,
+): {
     rootCrtFilePath: string;
     rootKeyFilePath: string;
 } {

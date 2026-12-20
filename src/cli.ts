@@ -1,5 +1,5 @@
 import {check, checkWrap} from '@augment-vir/assert';
-import {wrapInTry, type MaybePromise} from '@augment-vir/common';
+import {camelCaseToKebabCase, wrapInTry, type MaybePromise} from '@augment-vir/common';
 import {confirm, input, password} from '@inquirer/prompts';
 import {FlagRequirement, parseArgs, type ArgDefinitions, type ParseArgsParams} from 'cli-vir';
 import {stat} from 'node:fs/promises';
@@ -17,11 +17,15 @@ export async function runCertVirCli(
     command: CertVirCommand,
     args: ReadonlyArray<string>,
 ): Promise<void> {
-    const params = await extractParams[command](args);
-    const existingCertificate = extractReplacedCertificate[command](params as any);
+    let missingCertificate: Readonly<Replacement> | undefined;
+    const params = await extractParams[command](args, async (replacement) => {
+        if (!(await confirmReplacement(replacement))) {
+            missingCertificate = replacement;
+        }
+    });
 
-    if (existingCertificate) {
-        await confirmReplacement(existingCertificate);
+    if (missingCertificate) {
+        await confirmReplacement(missingCertificate);
     }
 
     await runCertVir({
@@ -36,12 +40,9 @@ export async function runCertVirCli(
  * @category Internal
  */
 export const extractReplacedCertificate: Readonly<{
-    [Command in CertVirCommand]: (params: Readonly<CommandParams[Command]>) =>
-        | {
-              crtFilePath: string;
-              extraWarning: string;
-          }
-        | undefined;
+    [Command in CertVirCommand]: (
+        params: Readonly<CommandParams[Command] | CertificatePathParams[Command]>,
+    ) => CertificatePathParams[Command] extends never ? undefined : Replacement;
 }> = {
     [CertVirCommand.Leaf](params) {
         return {
@@ -63,13 +64,29 @@ export const extractReplacedCertificate: Readonly<{
     },
 };
 
-async function confirmReplacement({
-    crtFilePath,
-    extraWarning,
-}: Readonly<{
+/**
+ * Inputs needed to locate the output before prompting for certificate details.
+ *
+ * @category Internal
+ */
+export type CertificatePathParams = {
+    [CertVirCommand.Leaf]: Parameters<typeof getLeafCertificatePaths>[0];
+    [CertVirCommand.Root]: Parameters<typeof getRootCertificatePaths>[0];
+    [CertVirCommand.List]: never;
+    [CertVirCommand.Trust]: never;
+};
+
+/**
+ * A potential overwrite. The certificate may not exist yet.
+ *
+ * @category Internal
+ */
+export type Replacement = {
     crtFilePath: string;
     extraWarning: string;
-}>) {
+};
+
+async function confirmReplacement({crtFilePath, extraWarning}: Readonly<Replacement>) {
     const certificateExists = await wrapInTry(
         async () => {
             await stat(crtFilePath);
@@ -81,7 +98,7 @@ async function confirmReplacement({
     );
 
     if (!certificateExists) {
-        return;
+        return false;
     }
 
     const shouldReplace = await confirm({
@@ -96,6 +113,7 @@ async function confirmReplacement({
     if (!shouldReplace) {
         throw new Error(`Cancelled: '${crtFilePath}' was not replaced.`);
     }
+    return true;
 }
 
 /**
@@ -155,10 +173,13 @@ const passwordArgDefinition = {
  */
 export const extractParams: Readonly<{
     [Command in CertVirCommand]: (
-        ars: ReadonlyArray<string>,
+        args: ReadonlyArray<string>,
+        checkForReplacement?:
+            | ((replacement: Readonly<Replacement>) => MaybePromise<void>)
+            | undefined,
     ) => MaybePromise<CommandParams[Command]>;
 }> = {
-    async [CertVirCommand.Root](args) {
+    async [CertVirCommand.Root](args, checkForReplacement) {
         const parsed = parseArgs(
             args,
             {
@@ -180,8 +201,11 @@ export const extractParams: Readonly<{
             createParseArgsParams(CertVirCommand.Root),
         );
 
+        const commonParams = extractCommonParams(parsed);
+        await checkForReplacement?.(extractReplacedCertificate[CertVirCommand.Root](commonParams));
+
         return {
-            ...extractCommonParams(parsed),
+            ...commonParams,
             rootCertificateCommonName:
                 checkWrap.isString(parsed.rootCertificateCommonName) ||
                 (await input({
@@ -195,7 +219,7 @@ export const extractParams: Readonly<{
             rootCertificationEncryptionPassword: await extractPassword(parsed),
         };
     },
-    async [CertVirCommand.Leaf](args) {
+    async [CertVirCommand.Leaf](args, checkForReplacement) {
         const parsed = parseArgs(
             args,
             {
@@ -208,7 +232,8 @@ export const extractParams: Readonly<{
                     },
                 },
                 certificateFileName: {
-                    description: "The new leaf certificate's file name, without its extension.",
+                    description:
+                        'Override the file name derived from the common name, without its extension.',
                     flag: {
                         valueRequirement: FlagRequirement.Required,
                     },
@@ -233,21 +258,41 @@ export const extractParams: Readonly<{
             createParseArgsParams(CertVirCommand.Leaf),
         );
 
+        const commonParams = extractCommonParams(parsed);
+        const fileName = checkWrap.isString(parsed.certificateFileName);
+
+        const commonNamePrompt = {
+            message: 'Certificate common name:',
+        };
+        const certificateCommonName =
+            checkWrap.isString(parsed.certificateCommonName) ||
+            (fileName ? undefined : await input(commonNamePrompt));
+        const certificateFileName =
+            fileName ||
+            camelCaseToKebabCase(certificateCommonName || '')
+                .match(/[a-z0-9]+/g)
+                ?.join('-');
+
+        if (!certificateFileName) {
+            throw new Error(
+                'Use a common name with letters or digits, or pass --certificate-file-name.',
+            );
+        }
+
+        await checkForReplacement?.(
+            extractReplacedCertificate[CertVirCommand.Leaf]({
+                ...commonParams,
+                certificateFileName,
+            }),
+        );
+
         const domainNames = parsed.domainNames.filter(check.isString);
         const ipAddresses = parsed.ipAddresses.filter(check.isString);
 
         return {
-            ...extractCommonParams(parsed),
-            certificateCommonName:
-                checkWrap.isString(parsed.certificateCommonName) ||
-                (await input({
-                    message: 'Certificate common name:',
-                })),
-            certificateFileName:
-                checkWrap.isString(parsed.certificateFileName) ||
-                (await input({
-                    message: 'Certificate file name, without its extension:',
-                })),
+            ...commonParams,
+            certificateCommonName: certificateCommonName ?? (await input(commonNamePrompt)),
+            certificateFileName,
             ...(domainNames.length || ipAddresses.length
                 ? {
                       domainNames,

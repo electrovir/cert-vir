@@ -23,15 +23,17 @@ npm i -g cert-vir
 -   `sudo cert-vir trust`: trust the root certificate on this machine. (macOS only currently. Requires `sudo`.)
 -   `cert-vir list`: list every root and leaf certificate in the certificates directory.
 
-Any missing value is prompted for. Pass it as a flag to skip its prompt:
+The CLI prompts for missing required values. Pass a flag to skip its prompt.
 
 ```sh
-cert-vir leaf --certificate-file-name my-site --domain-names localhost --ip-addresses 127.0.0.1
+cert-vir leaf --certificate-common-name "My Site" --domain-names localhost --ip-addresses 127.0.0.1
 ```
 
 Run `cert-vir <command> --help` for all flags.
 
 Certificates are saved in `~/.config/cert-vir/` unless `--certificates-dir-path` is set.
+
+The leaf file name comes from the common name. For example, `My Site` produces `my-site.crt` and `my-site.key`. Use `--certificate-file-name` to override it.
 
 To renew a leaf certificate, run `cert-vir leaf` again with the same file name. Its key is kept.
 
