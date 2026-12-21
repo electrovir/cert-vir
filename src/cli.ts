@@ -1,12 +1,22 @@
 import {check, checkWrap} from '@augment-vir/assert';
-import {camelCaseToKebabCase, wrapInTry, type MaybePromise} from '@augment-vir/common';
-import {confirm, input, password} from '@inquirer/prompts';
+import {
+    camelCaseToKebabCase,
+    wrapInTry,
+    type MaybePromise,
+    type SelectFrom,
+} from '@augment-vir/common';
+import {confirm, input, password, select} from '@inquirer/prompts';
 import {FlagRequirement, parseArgs, type ArgDefinitions, type ParseArgsParams} from 'cli-vir';
 import {stat} from 'node:fs/promises';
 import {runCertVir, type CommandParams} from './api.js';
 import {CertVirCommand} from './command.js';
 import {getRootCertificatePaths} from './commands/common.js';
-import {getLeafCertificatePaths} from './commands/leaf.command.js';
+import {
+    getEditCertificateFileName,
+    getLeafCertificatePaths,
+    type LeafCertificateConfigParams,
+} from './commands/leaf.command.js';
+import {listLeafCertificates} from './commands/list.command.js';
 
 /**
  * Run the raw interactive cert-vir CLI.
@@ -44,12 +54,13 @@ export const extractReplacedCertificate: Readonly<{
         params: Readonly<CommandParams[Command] | CertificatePathParams[Command]>,
     ) => CertificatePathParams[Command] extends never ? undefined : Replacement;
 }> = {
-    [CertVirCommand.Leaf](params) {
-        return {
-            crtFilePath: getLeafCertificatePaths(params).leafCrtFilePath,
-            extraWarning: 'Its key is kept, so this is a renewal.',
-        };
+    [CertVirCommand.Edit](params) {
+        return getLeafReplacement({
+            ...params,
+            certificateFileName: getEditCertificateFileName(params.certificateFileName),
+        });
     },
+    [CertVirCommand.Leaf]: getLeafReplacement,
     [CertVirCommand.List]() {
         return undefined;
     },
@@ -70,6 +81,7 @@ export const extractReplacedCertificate: Readonly<{
  * @category Internal
  */
 export type CertificatePathParams = {
+    [CertVirCommand.Edit]: Parameters<typeof getLeafCertificatePaths>[0];
     [CertVirCommand.Leaf]: Parameters<typeof getLeafCertificatePaths>[0];
     [CertVirCommand.Root]: Parameters<typeof getRootCertificatePaths>[0];
     [CertVirCommand.List]: never;
@@ -85,6 +97,13 @@ export type Replacement = {
     crtFilePath: string;
     extraWarning: string;
 };
+
+function getLeafReplacement(params: CertificatePathParams[CertVirCommand.Leaf]) {
+    return {
+        crtFilePath: getLeafCertificatePaths(params).leafCrtFilePath,
+        extraWarning: 'Its key is kept, so this is a renewal.',
+    };
+}
 
 async function confirmReplacement({crtFilePath, extraWarning}: Readonly<Replacement>) {
     const certificateExists = await wrapInTry(
@@ -299,10 +318,44 @@ export const extractParams: Readonly<{
                       domainNames,
                       ipAddresses,
                   }
-                : {
-                      domainNames: await promptCommaSeparated('Domain names, comma separated:'),
-                      ipAddresses: await promptCommaSeparated('IP addresses, comma separated:'),
-                  }),
+                : await promptAltNames()),
+            rootCertificationEncryptionPassword: await extractPassword(parsed),
+        };
+    },
+    async [CertVirCommand.Edit](args, checkForReplacement) {
+        const parsed = parseArgs(
+            args,
+            {
+                ...commonArgDefinitions,
+                ...passwordArgDefinition,
+            },
+            createParseArgsParams(CertVirCommand.Edit),
+        );
+        const commonParams = extractCommonParams(parsed);
+        const {certificatesDirPath, leafCertificates} = await listLeafCertificates(commonParams);
+        const choices = leafCertificates
+            .filter((certificate) => certificate.commonName)
+            .map((certificate) => {
+                return {
+                    name: `${certificate.certificateFileName} (${certificate.commonName})`,
+                    value: certificate,
+                };
+            });
+        if (!choices.length) {
+            throw new Error(`No readable leaf certificates in ${certificatesDirPath}.`);
+        }
+        const certificate = await select({
+            message: 'Select a leaf certificate to edit:',
+            choices,
+        });
+        const params = {
+            ...commonParams,
+            certificateFileName: `${certificate.certificateFileName}.crt`,
+            ...(await promptAltNames(certificate)),
+        };
+        await checkForReplacement?.(extractReplacedCertificate[CertVirCommand.Edit](params));
+        return {
+            ...params,
             rootCertificationEncryptionPassword: await extractPassword(parsed),
         };
     },
@@ -372,10 +425,30 @@ async function extractPassword(
     );
 }
 
-async function promptCommaSeparated(message: string) {
+async function promptAltNames({
+    domainNames,
+    ipAddresses,
+}: Readonly<
+    SelectFrom<
+        LeafCertificateConfigParams,
+        {
+            domainNames: true;
+            ipAddresses: true;
+        }
+    >
+> = {}) {
+    return {
+        domainNames: await promptCommaSeparated('Domain names, comma separated:', domainNames),
+        ipAddresses: await promptCommaSeparated('IP addresses, comma separated:', ipAddresses),
+    };
+}
+
+async function promptCommaSeparated(message: string, entries?: ReadonlyArray<string>) {
     return (
         await input({
             message,
+            default: entries?.join(', '),
+            prefill: 'editable',
         })
     )
         .split(',')

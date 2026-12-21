@@ -1,9 +1,8 @@
-// cspell:words nameopt noout
+// cspell:words nameopt noout msb
 
 import {
     extractExtension,
     log,
-    replaceExtension,
     shellQuote,
     wrapInTry,
     type PartialWithUndefined,
@@ -79,15 +78,14 @@ export type CertificateList = {
 export async function listCertificates(
     params: Readonly<ListCommandParams>,
 ): Promise<CertificateList> {
-    const certificatesDirPath = params.certificatesDirPath || defaultCertificatesDirPath;
+    const leaves = await listLeafCertificates(params);
     const rootCertificatesDirPath = join(
-        certificatesDirPath,
+        leaves.certificatesDirPath,
         params.rootCertificatesDirName || defaultRootCertificatesDirName,
     );
 
     return {
-        certificatesDirPath,
-        leafCertificates: await readCertificates(certificatesDirPath),
+        ...leaves,
         rootCertificates: await readCertificates(rootCertificatesDirPath),
         rootCertificatesDirPath,
     };
@@ -115,6 +113,19 @@ export async function runListCertificatesCommand(this: void, params: Readonly<Li
             }),
         ].join('\n'),
     );
+}
+
+/**
+ * List leaf certificates without reading the signing roots.
+ *
+ * @category Internal
+ */
+export async function listLeafCertificates({certificatesDirPath}: Readonly<ListCommandParams>) {
+    const dirPath = certificatesDirPath || defaultCertificatesDirPath;
+    return {
+        certificatesDirPath: dirPath,
+        leafCertificates: await readCertificates(dirPath),
+    };
 }
 
 /** A missing directory means no certificates have been saved in it yet. */
@@ -149,15 +160,9 @@ async function readCertificate({
      * `RFC2253` is the only `nameopt` that escapes a comma inside a value, so it is the only one
      * whose output can be split back apart without guessing where each field ends.
      */
-    const crtFilePath = join(
-        dirPath,
-        replaceExtension({
-            newExtension: '.crt',
-            path: certificateFileName,
-        }),
-    );
+    const crtFilePath = join(dirPath, `${certificateFileName}.crt`);
     const {stdout} = await runShellCommand(
-        `openssl x509 -in ${shellQuote(crtFilePath)} -noout -subject -issuer -ext subjectAltName -nameopt RFC2253`,
+        `openssl x509 -in ${shellQuote(crtFilePath)} -noout -subject -issuer -ext subjectAltName -nameopt RFC2253,-esc_msb`,
     );
     const lines = stdout.split('\n');
     const altNames = (

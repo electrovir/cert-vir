@@ -1,3 +1,5 @@
+// cspell:word addext
+
 import {assert, assertWrap, check} from '@augment-vir/assert';
 import {runShellCommand} from '@augment-vir/node';
 import {describe, it} from '@augment-vir/test';
@@ -7,6 +9,7 @@ import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {extractParams, extractReplacedCertificate, runCertVirCli} from './cli.js';
 import {CertVirCommand} from './command.js';
+import {runEditCertificateCommand, runLeafCertificateCommand} from './commands/leaf.command.js';
 import {notCommittedDirPath} from './file-paths.mock.js';
 
 /**
@@ -307,6 +310,107 @@ describe(runCertVirCli.name, () => {
         }
     });
 
+    it('requires a readable leaf before asking for edits', async () => {
+        const certificatesDirPath = await createUnencryptedRootCertificate();
+        try {
+            await assert.throws(
+                runCertVirCli(CertVirCommand.Edit, [
+                    '--certificates-dir-path',
+                    certificatesDirPath,
+                ]),
+                {
+                    matchMessage: 'No readable leaf certificates',
+                },
+            );
+        } finally {
+            await rm(certificatesDirPath, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
+    it('edits only the selected leaf and preserves its identity and key', async () => {
+        const certificatesDirPath = await createUnencryptedRootCertificate();
+        const params = {
+            certificatesDirPath,
+            certificateCommonName: 'Local Site',
+            certificateFileName: 'site.test.crt',
+            domainNames: ['localhost'],
+            ipAddresses: ['127.0.0.1'],
+            rootCertificationEncryptionPassword: 'unused',
+        };
+        const sitePath = join(certificatesDirPath, params.certificateFileName);
+        const otherPath = join(certificatesDirPath, 'other.crt');
+        try {
+            await runLeafCertificateCommand(params);
+            await runLeafCertificateCommand({
+                ...params,
+                certificateFileName: 'other.crt',
+            });
+            const other = await readFile(otherPath, 'utf8');
+            const before = new X509Certificate(await readFile(sitePath));
+            await withPromptAnswers(
+                [
+                    /** Down selects the second leaf. */
+                    '\u001b[B',
+                    ', dev.localhost',
+                    /** Ctrl+U clears the prefilled IP list. */
+                    '\u0015',
+                    'y',
+                    'unused',
+                ],
+                async () => {
+                    await runCertVirCli(CertVirCommand.Edit, [
+                        '--certificates-dir-path',
+                        certificatesDirPath,
+                    ]);
+                },
+            );
+            const after = new X509Certificate(await readFile(sitePath));
+            assert.deepEquals(
+                {
+                    subject: after.subject,
+                    names: after.subjectAltName,
+                    sameKey: after.publicKey.equals(before.publicKey),
+                    other: await readFile(otherPath, 'utf8'),
+                },
+                {
+                    subject: before.subject,
+                    names: 'DNS:localhost, DNS:dev.localhost',
+                    sameKey: true,
+                    other,
+                },
+            );
+
+            await assert.throws(
+                runEditCertificateCommand({
+                    ...params,
+                    rootCertificatePath: otherPath,
+                }),
+                {
+                    matchMessage: 'original signing root',
+                },
+            );
+            await writeFile(sitePath, other);
+            await assert.throws(runEditCertificateCommand(params), {
+                matchMessage: 'private key does not match',
+            });
+            await writeFile(
+                sitePath,
+                await readFile(join(certificatesDirPath, 'root', 'rootCA.crt')),
+            );
+            await assert.throws(runEditCertificateCommand(params), {
+                matchMessage: 'Select a leaf certificate',
+            });
+        } finally {
+            await rm(certificatesDirPath, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
     it('refuses to replace an existing certificate when the prompt is declined', async () => {
         const certificatesDirPath = await createUnencryptedRootCertificate();
         const leafCrtFilePath = join(certificatesDirPath, 'cert-vir-cli-existing-leaf.crt');
@@ -466,7 +570,7 @@ async function createUnencryptedRootCertificate() {
         rejectOnError: true,
     });
     await runShellCommand(
-        `openssl req -x509 -new -key '${rootKeyFilePath}' -sha256 -days 3650 -out '${rootCrtFilePath}' -subj "/CN=cert-vir CLI Test Root"`,
+        `openssl req -x509 -new -key '${rootKeyFilePath}' -sha256 -days 3650 -out '${rootCrtFilePath}' -subj "/CN=cert-vir CLI Test Root" -addext "basicConstraints=critical,CA:TRUE"`,
         {
             rejectOnError: true,
         },

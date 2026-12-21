@@ -12,6 +12,8 @@ export enum CertVirCommand {
      * When running the CLI directly, this is the default command.
      */
     Leaf = 'leaf',
+    /** Reissue an existing leaf certificate with updated domains and IP addresses. */
+    Edit = 'edit',
     /** Trust a root certificate. */
     Trust = 'trust',
     /** List all root and leaf certificates in the certificates directory. */

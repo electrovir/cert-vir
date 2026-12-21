@@ -1,6 +1,11 @@
 import {getObjectTypedKeys, type MaybePromise, type RequireExactlyOne} from '@augment-vir/common';
 import {CertVirCommand} from './command.js';
-import {runLeafCertificateCommand, type LeafCommandParams} from './commands/leaf.command.js';
+import {
+    runEditCertificateCommand,
+    runLeafCertificateCommand,
+    type EditCommandParams,
+    type LeafCommandParams,
+} from './commands/leaf.command.js';
 import {runListCertificatesCommand, type ListCommandParams} from './commands/list.command.js';
 import {runRootCertificateCommand, type RootCommandParams} from './commands/root.command.js';
 import {runTrustCertificateCommand, type TrustCommandParams} from './commands/trust.command.js';
@@ -40,6 +45,7 @@ const commandOperators: Readonly<{
         params: Readonly<CommandParams[Command]>,
     ) => MaybePromise<void>;
 }> = {
+    [CertVirCommand.Edit]: runEditCertificateCommand,
     [CertVirCommand.Leaf]: runLeafCertificateCommand,
     [CertVirCommand.List]: runListCertificatesCommand,
     [CertVirCommand.Root]: runRootCertificateCommand,
@@ -52,6 +58,7 @@ const commandOperators: Readonly<{
  * @category Internal
  */
 export type CommandParams = {
+    [CertVirCommand.Edit]: EditCommandParams;
     [CertVirCommand.Leaf]: LeafCommandParams;
     [CertVirCommand.List]: ListCommandParams;
     [CertVirCommand.Root]: RootCommandParams;

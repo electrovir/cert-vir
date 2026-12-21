@@ -4,15 +4,19 @@ import {assert} from '@augment-vir/assert';
 import {replaceExtension} from '@augment-vir/common';
 import {runShellCommand} from '@augment-vir/node';
 import {describe, it} from '@augment-vir/test';
+import {X509Certificate} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {notCommittedDirPath} from '../file-paths.mock.js';
 import {defaultCertificatesDirPath, passwordEnvVarName} from './common.js';
 import {
     createCertificateConfigFile,
+    runEditCertificateCommand,
     runLeafCertificateCommand,
     type LeafCommandParams,
 } from './leaf.command.js';
+
+import {listCertificates} from './list.command.js';
 
 const rootCertificationEncryptionPassword = 'test-password';
 
@@ -205,6 +209,72 @@ describe(runLeafCertificateCommand.name, () => {
                     });
                 }),
             );
+        }
+    });
+});
+
+describe(runEditCertificateCommand.name, () => {
+    it('edits a dotted name from the list without replacing its shorter neighbor', async () => {
+        await mkdir(notCommittedDirPath, {
+            recursive: true,
+        });
+        const certificatesDirPath = await mkdtemp(join(notCommittedDirPath, 'cert-vir-edit-'));
+        try {
+            await createRootCertificateFixture(certificatesDirPath);
+            const params = {
+                certificatesDirPath,
+                rootCertificationEncryptionPassword,
+                certificateCommonName: 'Café',
+                domainNames: ['localhost'],
+            };
+            await runLeafCertificateCommand({
+                ...params,
+                certificateFileName: 'site.crt',
+            });
+            await runLeafCertificateCommand({
+                ...params,
+                certificateFileName: 'site.test.crt',
+            });
+            const {leafCertificates} = await listCertificates(params);
+            assert.isLengthExactly(leafCertificates, 2);
+            const otherPath = join(certificatesDirPath, 'site.crt');
+            const sitePath = join(certificatesDirPath, 'site.test.crt');
+            const other = await readFile(otherPath, 'utf8');
+            const edit = {
+                certificatesDirPath,
+                rootCertificationEncryptionPassword,
+                certificateFileName: leafCertificates[1].certificateFileName,
+                ipAddresses: ['127.0.0.1'],
+            };
+            const before = await readFile(sitePath, 'utf8');
+            await assert.throws(
+                runEditCertificateCommand({
+                    ...edit,
+                    rootCertificationEncryptionPassword: 'incorrect',
+                }),
+            );
+            assert.strictEquals(await readFile(sitePath, 'utf8'), before);
+            await runEditCertificateCommand(edit);
+            const after = new X509Certificate(await readFile(sitePath));
+            assert.deepEquals(
+                {
+                    names: after.subjectAltName,
+                    subject: after.subject,
+                    listed: leafCertificates[1].commonName,
+                    other: await readFile(otherPath, 'utf8'),
+                },
+                {
+                    names: 'IP Address:127.0.0.1',
+                    subject: `CN=${params.certificateCommonName}`,
+                    listed: params.certificateCommonName,
+                    other,
+                },
+            );
+        } finally {
+            await rm(certificatesDirPath, {
+                recursive: true,
+                force: true,
+            });
         }
     });
 });
