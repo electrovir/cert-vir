@@ -1,13 +1,75 @@
 import {assert} from '@augment-vir/assert';
 import {runShellCommand} from '@augment-vir/node';
 import {describe, it} from '@augment-vir/test';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import {notCommittedDirPath} from './file-paths.mock.js';
+import {execFile} from 'node:child_process';
+import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
+import {delimiter, join} from 'node:path';
+import {promisify} from 'node:util';
+import {notCommittedDirPath, repoRootDirPath} from './file-paths.mock.js';
 
 const scriptFilePath = join(import.meta.dirname, 'cli.script.ts');
 
 describe('cli.script.ts', () => {
+    it('checks npm for updates only when installed globally', async () => {
+        await mkdir(notCommittedDirPath, {
+            recursive: true,
+        });
+        const directory = await mkdtemp(join(notCommittedDirPath, 'update-'));
+        try {
+            await writeFile(
+                join(directory, 'npm'),
+                [
+                    '#!/bin/sh',
+                    'echo "$*" >> "$GLOBAL_ROOT/calls"',
+                    'if [ "$*" = "root -g" ]; then echo "$GLOBAL_ROOT"; exit; fi',
+                    '[ "$*" = "view cert-vir@latest version" ] || exit 1',
+                    'echo 100.0.0',
+                ].join('\n'),
+                {
+                    mode: 0o755,
+                },
+            );
+            async function runList() {
+                const {stdout, stderr} = await promisify(execFile)(
+                    process.execPath,
+                    [
+                        '--import',
+                        'tsx',
+                        scriptFilePath,
+                        'list',
+                        '--certificates-dir-path',
+                        directory,
+                    ],
+                    {
+                        env: {
+                            ...process.env,
+                            PATH: [
+                                directory,
+                                process.env.PATH,
+                            ].join(delimiter),
+                            GLOBAL_ROOT: directory,
+                        },
+                    },
+                );
+                assert.isIn('cert-vir list complete.', stdout);
+                return stderr;
+            }
+
+            assert.isNotIn('npm i -g', await runList());
+            assert.isNotIn('view', await readFile(join(directory, 'calls'), 'utf8'));
+
+            await symlink(repoRootDirPath, join(directory, 'cert-vir'), 'dir');
+            const stderr = await runList();
+            assert.isIn('\ncert-vir 100.0.0 is available', stderr);
+            assert.isIn('npm i -g cert-vir@latest', stderr);
+        } finally {
+            await rm(directory, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
     it('signs a leaf certificate', async () => {
         const certificatesDirPath = await createUnencryptedRootCertificate();
 

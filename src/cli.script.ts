@@ -2,6 +2,7 @@
 
 import {log} from '@augment-vir/common';
 import {parseArgs} from 'cli-vir';
+import {checkForNpmUpdate, isInstalledGlobally} from 'update-vir';
 import {runCertVirCli} from './cli.js';
 import {CertVirCommand} from './command.js';
 
@@ -34,4 +35,15 @@ try {
     log.success(`cert-vir ${command} complete.`);
 } catch (error) {
     log.error(error);
+} finally {
+    if (
+        await isInstalledGlobally({
+            importMeta: import.meta,
+        })
+    ) {
+        await checkForNpmUpdate({
+            importMeta: import.meta,
+            shouldLogUpdate: true,
+        });
+    }
 }
