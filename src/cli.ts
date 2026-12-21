@@ -124,6 +124,7 @@ function createParseArgsParams(command: CertVirCommand) {
     return {
         binName: `cert-vir ${command}`,
         importMeta: import.meta,
+        packageJsonPath: undefined,
     } satisfies ParseArgsParams;
 }
 
@@ -291,7 +292,7 @@ export const extractParams: Readonly<{
 
         return {
             ...commonParams,
-            certificateCommonName: certificateCommonName ?? (await input(commonNamePrompt)),
+            certificateCommonName: certificateCommonName || (await input(commonNamePrompt)),
             certificateFileName,
             ...(domainNames.length || ipAddresses.length
                 ? {

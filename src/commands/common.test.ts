@@ -1,5 +1,3 @@
-/* eslint-disable sonarjs/no-hardcoded-passwords */
-
 import {assert} from '@augment-vir/assert';
 import {describe, it} from '@augment-vir/test';
 import {homedir} from 'node:os';

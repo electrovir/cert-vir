@@ -25,6 +25,7 @@ const {command, args} = parseArgs(
     {
         binName: 'cert-vir',
         importMeta: import.meta,
+        packageJsonPath: undefined,
     },
 );
 

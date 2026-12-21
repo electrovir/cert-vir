@@ -1,4 +1,3 @@
-/* eslint-disable sonarjs/no-hardcoded-passwords */
 import {assert, assertWrap, check} from '@augment-vir/assert';
 import {runShellCommand} from '@augment-vir/node';
 import {describe, it} from '@augment-vir/test';

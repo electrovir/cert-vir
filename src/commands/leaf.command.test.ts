@@ -1,4 +1,3 @@
-/* eslint-disable sonarjs/no-hardcoded-passwords */
 // cspell:words passin passout
 
 import {assert} from '@augment-vir/assert';
